@@ -578,7 +578,7 @@
     // 複数行のテキストを、スプレッドシートの「1つのセル」として貼り付けられる形にする
     const toSheetCell = (text) => `"${String(text ?? '').replace(/"/g, '""')}"`;
     // その日の予定を「9:00 利用者名（担当）」の形で並べ、午前・午後に分ける。
-    //  ・同行は、元の予定の行に「（主担当/同行者）」としてまとめる
+    //  ・同行は、元の予定の行に「（主担当/同行者）」としてまとめる（会議などの同行も同じ）
     //  ・全員参加の会議などは1行にまとめる
     //  ・キャンセルの予定は出さない。担当者が未定の予定は「（未定）」と書く
     const buildTransferText = ({ visits, nurses, date, shortNames, splitAt }) => {
@@ -592,14 +592,17 @@
       const lines = [];
       const meetings = new Map();
       day.forEach(v => {
-        if (v.isAccompany && findAccompanyParent(v, day)) return;   // 元の予定の行にまとめる
+        // 会議などは「同じ時刻・同じ名前」を1行にまとめる。同行の分も、ここで同じ行に入る
         if (v.type === 'other') {
           const key = `${v.startTime}|${v.userName}`;
           let m = meetings.get(key);
-          if (!m) { m = { start: parseTime(v.startTime), order: 999, time: v.startTime, name: v.userName, ids: [], other: true }; meetings.set(key, m); lines.push(m); }
+          if (!m) { m = { start: parseTime(v.startTime), order: 999, time: v.startTime, name: v.userName, ids: [], other: true, hasMain: false }; meetings.set(key, m); lines.push(m); }
+          if (!v.isAccompany) m.hasMain = true;
           if (v.nurseId != null && nurseOrder.has(v.nurseId)) { m.ids.push(v.nurseId); m.order = Math.min(m.order, nurseOrder.get(v.nurseId)); }
+          else if (v.isAccompany) m.ids.push(null);   // 同行の担当がまだ決まっていない →（未定）
           return;
         }
+        if (v.isAccompany && findAccompanyParent(v, day)) return;   // 訪問の同行は、元の予定の行にまとめる
         const ids = [v.nurseId];
         day.forEach(a => { if (a.isAccompany && findAccompanyParent(a, day)?.id === v.id) ids.push(a.nurseId); });
         lines.push({ start: parseTime(v.startTime), order: nurseOrder.has(v.nurseId) ? nurseOrder.get(v.nurseId) : 998, time: v.startTime, name: normalizeName(v.userName) + (v.isAccompany ? '（同行）' : ''), ids, other: false });
@@ -609,9 +612,14 @@
       let pending = 0;
       const render = (l) => {
         if (l.other) {
-          const uniq = [...new Set(l.ids)];
-          if (uniq.length === 0 || (working > 1 && uniq.length >= working - 1 && uniq.length >= 3)) return `${formatShortTime(l.time)} ${l.name}`;   // 全員（ほぼ全員）参加なら担当は書かない
-          return `${formatShortTime(l.time)} ${l.name}（${uniq.map(label).join('/')}）`;
+          // 主の予定が無く同行だけの行（時刻をずらした同行など）は、名前に（同行）を付ける
+          const name = l.hasMain ? l.name : `${l.name}（同行）`;
+          const named = [...new Set(l.ids.filter(id => id != null))];
+          const undecided = l.ids.filter(id => id == null).length;
+          if (undecided > 0) pending++;
+          const shown = [...named.map(label), ...Array(undecided).fill('未定')];
+          if (shown.length === 0 || (undecided === 0 && working > 1 && named.length >= working - 1 && named.length >= 3)) return `${formatShortTime(l.time)} ${name}`;   // 全員（ほぼ全員）参加なら担当は書かない
+          return `${formatShortTime(l.time)} ${name}（${shown.join('/')}）`;
         }
         if (l.ids.some(id => id == null || !nurseOrder.has(id))) pending++;
         return `${formatShortTime(l.time)} ${l.name}（${l.ids.map(label).join('/')}）`;

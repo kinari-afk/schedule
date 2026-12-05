@@ -444,7 +444,20 @@ assert.equal(H.normalizeDateStr('2026/4/5'),'2026-04-05');
   assert.equal(H.isPendingVisit(vs[5],set),true); assert.equal(H.isPendingVisit(vs[6],set),false);
   assert.equal(H.isPendingVisit({...vs[5],isExcludedFromAutoAssign:true},set),false); assert.equal(H.isPendingVisit(vs[0],set),false);
   assert.deepEqual(H.normalizeSettings({shortNames:{4:' 南 ',5:'',6:3}}).shortNames,{4:'南'});
-  console.log('TR OK: 転記用テキスト（並び・同行のまとめ・未定・全員参加・略称）');
+  // 会議の同行：会議の行に同行者も載せる（「同行複製」で作った分）
+  const meet=visit('芹ヶ野久（カンファ）','14:30',30,{nurseId:1,type:'other'});
+  const meetAcc={...visit('芹ヶ野久（カンファ）','14:30',30,{nurseId:2,type:'other'}),isAccompany:true,accompanyOf:meet.id};
+  let t2=H.buildTransferText({visits:[meet,meetAcc],nurses,date:D,shortNames:{}});
+  assert.equal(t2.pm,'14:30 芹ヶ野久（カンファ）（畑中/小田）'); assert.equal(t2.pending,0);
+  // 同行の担当がまだ決まっていなければ（未定）と書き、注意の件数に数える
+  t2=H.buildTransferText({visits:[meet,{...meetAcc,nurseId:null}],nurses,date:D,shortNames:{}});
+  assert.equal(t2.pm,'14:30 芹ヶ野久（カンファ）（畑中/未定）'); assert.equal(t2.pending,1);
+  // 時刻をずらした同行は別の行に「（同行）」を付けて載せる
+  t2=H.buildTransferText({visits:[meet,{...meetAcc,startTime:'15:00'}],nurses,date:D,shortNames:{}});
+  assert.equal(t2.pm,'14:30 芹ヶ野久（カンファ）（畑中）\n15:00 芹ヶ野久（カンファ）（同行）（小田）');
+  // 訪問の同行はこれまでどおり（主担当/同行者）
+  assert.equal(H.buildTransferText({visits:[p,vs[3]],nurses,date:D,shortNames:{}}).am,'9:00 須納瀬保（若松/伊作）');
+  console.log('TR OK: 転記用テキスト（並び・同行のまとめ・未定・全員参加・略称・会議の同行）');
 }
 // ---- 別の案（第2案） ----
 {
