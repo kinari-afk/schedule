@@ -907,6 +907,39 @@ const errs=[];
   errs.push(...r.errors); await r.browser.close();
 }
 
+// ===== P. 開始日 =====
+{
+  const { seed } = mk();
+  seed.visits = '[]';
+  const userCsvBody = ['氏名,曜日,開始,所要,限定,優先1,優先2,除外,住所,状態,緯度,経度,頻度,開始日',
+    '実施中 太郎,火,9:00,30,,,,,東京都架空区1,,,,,',
+    '木曜開始 太郎,木,10:00,30,,,,,東京都架空区2,,,,,2026/11/12',      // 開始日当日 → 作る
+    '火曜開始 太郎,火,11:00,30,,,,,東京都架空区3,,,,,2026/11/12',      // 11/10 は開始前 → 作らない
+    '来月開始 太郎,水,13:30,30,,,,,東京都架空区4,,,,,2026年12月1日',  // 作らない
+    '書き損じ 太郎,金,14:30,30,,,,,東京都架空区5,,,,,来週から',        // 読めない → 実施中扱い＋注意
+    '日付指定 太郎,2026/11/11,15:30,30,,,,,東京都架空区6,,,,,2026/11/20', // 日付指定でも開始日より前は作らない
+  ].join('\n');
+  const r = await launch({ viewport:{width:1440,height:900}, seed, admin:true, authCfg:AUTH, login:LOGIN, csv:{ 'users.csv': ()=>userCsvBody } });
+  const { page } = r;
+  const sync = async () => { await page.locator('button', { hasText:'同期を実行' }).click(); await page.waitForSelector('text=同期完了'); await page.waitForTimeout(300); return page.locator('text=同期完了').innerText(); };
+  const names = async (from, to) => parse((await r.store()).visits).filter(v=>v.date>=from && v.date<=to).map(v=>v.userName.replace(' 太郎 様','')).sort();
+  await side(page,'利用者管理'); await page.waitForTimeout(300);
+  let msg = await sync();
+  assert.deepEqual(await names('2026-11-09','2026-11-15'), ['実施中','書き損じ','木曜開始'].sort());
+  assert(msg.includes('開始日より前のため対象外 3件'), msg);
+  assert(msg.includes('書き損じ 太郎') && msg.includes('日付として読み取れない'), msg);
+  // 印：開始から4週間は「新規」
+  await page.locator('button:visible', { hasText:'11/12(木)' }).click(); await page.waitForTimeout(300);
+  assert(await page.locator('tbody tr', { hasText:'木曜開始' }).locator('span', { hasText:'新規 11/12〜' }).count() > 0, '新規の印が出ない');
+  await page.screenshot({ path: shot('start-date.png') });
+  // 翌週：火曜開始の人も入る
+  await page.locator('button[title="次週"]:visible').click(); await page.waitForTimeout(400);
+  msg = await sync();
+  assert.deepEqual(await names('2026-11-16','2026-11-22'), ['実施中','書き損じ','木曜開始','火曜開始'].sort());
+  console.log('P OK: 開始日（開始日より前は作らない・当日は作る・読めない書き方は実施中＋注意・新規の印）');
+  errs.push(...r.errors); await r.browser.close();
+}
+
 const real = errs.filter(e=>!e.includes('cdn.tailwindcss.com should not be used')&&!e.includes('in-browser Babel')&&!e.includes('形式が違います')&&!e.includes('CSVではなくWebページ'));
 if (real.length) { console.error('画面でエラーが発生:', real); process.exit(1); }
 console.log('ALL PASS');
