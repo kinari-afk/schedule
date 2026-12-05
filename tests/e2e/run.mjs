@@ -940,6 +940,43 @@ const errs=[];
   errs.push(...r.errors); await r.browser.close();
 }
 
+// ===== Q. 会議の同行を転記用テキストに載せる =====
+{
+  const { seed, _nurses } = mk();
+  const r = await launch({ viewport:{width:1440,height:900}, seed, admin:true, authCfg:AUTH, login:LOGIN });
+  const { page } = r;
+  await page.locator('button:visible', { hasText:'今日' }).first().click(); await page.waitForTimeout(400);
+  // 会議を青木さんに追加
+  await page.locator('[data-testid=overview-toolbar] button', { hasText:'予定を追加' }).click(); await page.waitForTimeout(300);
+  await page.locator('form input[name=title]').fill('退院前カンファ');
+  await page.locator('form input[name=startTime]').fill('16:30');
+  await page.locator('form select[name=nurseId]').selectOption(String(_nurses[0].id));
+  await page.locator('form button[type=submit]', { hasText:'追加する' }).click(); await page.waitForTimeout(400);
+  // 同行複製 → 井上さんに割り当て
+  await page.locator('.visit-card:visible', { hasText:'退院前カンファ' }).first().click({ button:'right' }); await page.waitForTimeout(200);
+  await page.locator('div.fixed button', { hasText:'同行複製' }).click(); await page.waitForTimeout(300);
+  await page.locator('.visit-card:visible', { hasText:'退院前カンファ' }).filter({ hasNotText:'16:30 ' }).count();
+  const acc = parse((await r.store()).visits).find(v=>v.userName==='退院前カンファ' && v.isAccompany);
+  assert(acc && acc.nurseId==null);
+  // 担当未定のうちは（未定）
+  await page.locator('[data-testid=overview-viewbar] button', { hasText:'転記用テキスト' }).click(); await page.waitForTimeout(300);
+  let pm = await page.locator('textarea[data-part=pm]').inputValue();
+  assert(pm.split('\n').includes('16:30 退院前カンファ（青木/未定）'), pm);
+  await page.locator('div.fixed button[aria-label="閉じる"]').first().click(); await page.waitForTimeout(200);
+  // 利用者管理の表から同行の担当を井上さんに
+  await side(page,'利用者管理'); await page.waitForTimeout(300);
+  const row = page.locator('tbody tr', { hasText:'退院前カンファ' }).filter({ has: page.locator('span', { hasText:'同行' }) }).first();
+  await row.locator('select').selectOption(String(_nurses[1].id)); await page.waitForTimeout(300);
+  await side(page,'全体スケジュール'); await page.waitForTimeout(300);
+  await page.locator('[data-testid=overview-viewbar] button', { hasText:'転記用テキスト' }).click(); await page.waitForTimeout(300);
+  pm = await page.locator('textarea[data-part=pm]').inputValue();
+  assert(pm.split('\n').includes('16:30 退院前カンファ（青木/井上）'), pm);
+  assert.equal(pm.split('\n').filter(l=>l.includes('退院前カンファ')).length, 1, '会議が2行に分かれている');
+  await page.screenshot({ path: shot('transfer-meeting-accompany.png') });
+  console.log('Q OK: 会議の同行を転記用テキストの会議の行に載せる（未定→担当決定）');
+  errs.push(...r.errors); await r.browser.close();
+}
+
 const real = errs.filter(e=>!e.includes('cdn.tailwindcss.com should not be used')&&!e.includes('in-browser Babel')&&!e.includes('形式が違います')&&!e.includes('CSVではなくWebページ'));
 if (real.length) { console.error('画面でエラーが発生:', real); process.exit(1); }
 console.log('ALL PASS');
