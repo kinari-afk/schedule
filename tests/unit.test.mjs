@@ -7,7 +7,7 @@ import assert from 'assert';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const src = fs.readFileSync(path.resolve(here, '..', 'index.html'), 'utf8');
 const body = src.split('/*__PURE_HELPERS_START__*/')[1].split('/*__PURE_HELPERS_END__*/')[0];
-const H = new Function(body + '; return { planAutoAssign, buildAssignHistory, mergeSheetVisits, mergeNurseSheet, normalizeDateStr, isVisitUnassigned, makePointOf, travelMinutes, areaKeyOf, haversineKm, normalizeAddress, parseCsv, looksLikeHtml, assignProblem, findOverlap, parseTime, formatTime, syncAccompanyVisits, findAccompanyParent, explainVisit, summarizeRejections, workWindow, hasLunchGap, normalizeSettings, DEFAULT_SETTINGS, computeWorkload, formatHM, needsAssignment, setVisitCancelled, countAssignments, applyCountsToStats, buildStatsTable, countsAsRecord, isPendingVisit, buildTransferText, defaultShortName, formatShortTime, toSheetCell, altPlanTargets, parseFrequency, visitOccursOn, buildHouseholdGroups, sameHousehold };')();
+const H = new Function(body + '; return { planAutoAssign, buildAssignHistory, mergeSheetVisits, mergeNurseSheet, normalizeDateStr, isVisitUnassigned, makePointOf, travelMinutes, areaKeyOf, haversineKm, normalizeAddress, parseCsv, looksLikeHtml, assignProblem, findOverlap, parseTime, formatTime, syncAccompanyVisits, findAccompanyParent, explainVisit, summarizeRejections, workWindow, hasLunchGap, normalizeSettings, DEFAULT_SETTINGS, computeWorkload, formatHM, needsAssignment, setVisitCancelled, countAssignments, applyCountsToStats, buildStatsTable, countsAsRecord, isPendingVisit, buildTransferText, defaultShortName, formatShortTime, toSheetCell, altPlanTargets, parseFrequency, visitOccursOn, buildHouseholdGroups, sameHousehold, parseStartDate };')();
 
 const D='2026-11-11'; // 水
 const nurse=(id,name,o={})=>({id,name,startTime:'08:30',endTime:'17:30',startLocation:{x:50,y:50},isFemale:true,...o});
@@ -536,5 +536,15 @@ assert.equal(H.normalizeDateStr('2026/4/5'),'2026-04-05');
   r=run([husband,{...wife,address:'東京都架空区別町5'}],nurses);
   assert.notEqual(r.visits[0].nurseId,r.visits[1].nurseId);
   console.log('HH OK: 同じ世帯（住所が同じで続けて訪問→同じ担当者・移動0分・条件の合算・片方決定済み・入らないときは分ける）');
+}
+// ---- 開始日 ----
+{
+  const S=H.parseStartDate;
+  assert.deepEqual(S(''),{date:null}); assert.deepEqual(S(undefined),{date:null}); assert.deepEqual(S('  '),{date:null});
+  for (const w of ['2026/12/10','2026-12-10','2026年12月10日','2026.12.10','２０２６／１２／１０','2026/12/10から','2026/12/10〜'])
+    assert.equal(S(w).date,'2026-12-10',w);
+  assert.equal(S('2026/1/5').date,'2026-01-05');
+  for (const w of ['12/10','来月から','2026/13/01','2026/02/30','未定']) { const r=S(w); assert.equal(r.date,null,w); assert.equal(r.invalid,true,w); }
+  console.log('SD OK: 開始日（空欄＝実施中・書き方のゆれ・読めない書き方）');
 }
 console.log('ALL PASS');
