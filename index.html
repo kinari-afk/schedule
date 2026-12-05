@@ -289,9 +289,13 @@
       pmOffEnd: '12:30',     // 午後休の人が退勤する時刻
       lunch: { enabled: true, from: '11:30', to: '13:30', minutes: 60 },  // 昼休憩：この時間帯の中に、連続した空き時間を確保する
       shortNames: {},
-      historyWeight: 'normal'   // 過去の担当実績の重み：'normal'＝ほかの条件と合わせて判断 ／ 'strong'＝実績を最優先
+      historyWeight: 'normal',  // 過去の担当実績の重み：'normal'＝ほかの条件と合わせて判断 ／ 'strong'＝実績を最優先
+      travelWeight: 'shortest'  // 訪問と訪問の間の移動の重み：'balanced'＝負担の平準化と同じくらい ／ 'short'＝重視 ／ 'shortest'＝できるだけ短く
     };
     const HISTORY_POINTS = { normal: 30, strong: 1000 };
+    // 訪問と訪問の間の移動1分あたりの点数（大きいほど、近くを回っている人が選ばれやすい）
+    //  目安：30分の訪問が1件増える負担 ≒ 5〜6点
+    const TRAVEL_WEIGHTS = { balanced: 1, short: 2.5, shortest: 5 };
     const normalizeSettings = (raw) => {
       const r = raw && typeof raw === 'object' ? raw : {};
       const isTime = (t) => typeof t === 'string' && /^\d{1,2}:\d{2}$/.test(t);
@@ -301,6 +305,7 @@
         amOffStart: isTime(r.amOffStart) ? r.amOffStart : DEFAULT_SETTINGS.amOffStart,
         pmOffEnd: isTime(r.pmOffEnd) ? r.pmOffEnd : DEFAULT_SETTINGS.pmOffEnd,
         historyWeight: r.historyWeight === 'strong' ? 'strong' : 'normal',
+        travelWeight: Object.prototype.hasOwnProperty.call(TRAVEL_WEIGHTS, r.travelWeight) ? r.travelWeight : DEFAULT_SETTINGS.travelWeight,
         // 転記用テキストで使う、看護師の略称（看護師ID → 略称）
         shortNames: (r.shortNames && typeof r.shortNames === 'object') ? Object.fromEntries(Object.entries(r.shortNames).filter(([, v]) => typeof v === 'string' && v.trim()).map(([k, v]) => [k, v.trim().slice(0, 10)])) : {},
         lunch: {
@@ -822,7 +827,11 @@
         lunchOk = !had || hasLunchGap([...busy, { start, end }], s.startMin, s.endMin, st.lunch);
       }
       const level = overtime ? 5 : (!tight && lunchOk) ? 1 : !tight ? 2 : lunchOk ? 3 : 4;
-      return { ok: true, level, detour: tIn + (next ? tOut - hop(prev?.visit, prevLoc, next.visit) : 0) };
+      // 増える移動時間。事業所から最初の訪問・最後の訪問から事業所への移動は数えない（訪問と訪問の間だけ）
+      const legIn = prev ? tIn : 0;
+      const legOut = next ? tOut : 0;
+      const legSkip = (prev && next) ? hop(prev.visit, prevLoc, next.visit) : 0;
+      return { ok: true, level, detour: legIn + legOut - legSkip };
     };
 
     // ある予定について、看護師全員の「入れられる／入れられない理由」を一覧にする（画面の説明用）
@@ -847,8 +856,10 @@
     const ALT_PLAN_PENALTY = 60;
 
     // avoid：別の案を作るときに使う。予定ID → これまでの案で担当した看護師IDの集まり
-    const planAutoAssign = ({ visits, nurses, date, offTypeOf, pointOf, travelBetween, history, settings, avoid }) => {
+    // improve：割り当てのあとに入れ替えで短くするか（ふだんは true。テストで比べるときだけ false にする）
+    const planAutoAssign = ({ visits, nurses, date, offTypeOf, pointOf, travelBetween, history, settings, avoid, improve = true }) => {
       const opts = { pointOf, travelBetween, settings: settings || DEFAULT_SETTINGS };
+      const travelWeight = TRAVEL_WEIGHTS[opts.settings.travelWeight] ?? TRAVEL_WEIGHTS.shortest;
       const nurseIdSet = new Set(nurses.map(n => n.id));
       const states = buildNurseStates({ visits, nurses, date, offTypeOf, pointOf, settings: opts.settings });
 
@@ -858,7 +869,7 @@
         const isAM = start < 12 * 60;
         let score = ((s.total + dur) / span) * 100;                       // 勤務時間に対する負担率
         score += ((isAM ? s.am - s.pm : s.pm - s.am) / span) * 30;        // 午前・午後のかたより
-        score += fit.detour;                                               // 増える移動時間（分）
+        score += fit.detour * travelWeight;                                // 訪問と訪問の間で増える移動時間（分）×重み
         if (avoid && avoid.get(v.id)?.has(s.nurse.id)) score += ALT_PLAN_PENALTY;   // 前の案と同じ担当者は選ばれにくくする
         let historyNote = null;
         if (history && v.type !== 'other' && !v.isAccompany) {
@@ -907,6 +918,8 @@
       units.sort((a, b) => a.rank - b.rank || parseTime(a.v.startTime) - parseTime(b.v.startTime) || (b.v.duration || 0) - (a.v.duration || 0));
 
       const assignedTo = new Map();
+      const levelOf = new Map();       // 予定ID → 割り当てたときの「無理のなさ」の段階
+      const movableIds = new Set();    // あとで入れ替えてよい予定（優先担当・ご家族の組・すでに決まっていた予定は動かさない）
       const reasons = {};        // 予定ID → なぜその人になったか／なぜ未割り当てか
       const failed = [];
       let historyHits = 0, overtimeCount = 0, noLunchCount = 0;
@@ -964,7 +977,10 @@
         }
 
         if (!best) return false;
+        const movable = members.length === 1 && !why.startsWith('優先担当者') && !why.startsWith('ご家族');
         members.forEach(m => {
+          levelOf.set(m.id, bestFit.level);
+          if (movable) movableIds.add(m.id);
           const start = parseTime(m.startTime), dur = m.duration || 30;
           best.items.push({ start, end: start + dur, visit: m });
           best.total += dur;
@@ -993,6 +1009,112 @@
         reasons[v.id] = `入れる担当者がいません：${summarizeRejections(rows) || '出勤者なし'}`;
       }
 
+      // ---- 入れ替えで、訪問と訪問の間の移動を短くする ----
+      // 1件ずつ順に決めていく方法は、先に決めた分を見直さないので、あとから見ると遠回りになることがある。
+      // そこで、決め終わったあとに「別の人へ移す」「2人の間で取り替える」を試し、良くなるものだけ採用する。
+      const hopOf = (fromVisit, target) => target.customTravelTime ?? (sameHousehold(fromVisit, target) ? 0 : travelBetween(pointOf(fromVisit), pointOf(target)));
+      const legsOf = (s) => { let t = 0; for (let i = 1; i < s.items.length; i++) t += hopOf(s.items[i - 1].visit, s.items[i].visit); return t; };
+      const spanOf = (s) => Math.max(60, s.endMin - s.startMin);
+      const loadCost = (s, total) => 100 * Math.pow(total / spanOf(s), 2);   // 負担のかたより（2乗なので、多い人にさらに足すほど高くなる）
+      const historyBonus = (s, v) => {
+        if (!history || v.type === 'other' || v.isAccompany) return 0;
+        const h = history.get(normalizeName(v.userName));
+        const cnt = h ? (h.byNurse[s.nurse.id] || 0) : 0;
+        return cnt > 0 ? (cnt / h.total) * Math.min(1, h.total / 3) * (HISTORY_POINTS[opts.settings.historyWeight] || HISTORY_POINTS.normal) : 0;
+      };
+      const avoidCost = (s, v) => (avoid && avoid.get(v.id)?.has(s.nurse.id)) ? ALT_PLAN_PENALTY : 0;
+      const stateOf = (id) => states.find(s => !s.isOff && s.items.some(it => it.visit.id === id));
+      const takeOut = (s, id) => { const it = s.items.find(x => x.visit.id === id); s.items = s.items.filter(x => x !== it); s.total -= (it.end - it.start); return it; };
+      const putIn = (s, it) => { s.items.push(it); s.items.sort((a, b) => a.start - b.start); s.total += (it.end - it.start); };
+      // 移した先で、もとより無理が増えない（段階が悪くならない）なら入れられる
+      const canPlace = (s, v) => {
+        const fit = classifyFit(s, v, opts);
+        return fit.ok && fit.level <= (levelOf.get(v.id) ?? 5) ? fit : null;
+      };
+      const allowedLow = (from, to) => !to.nurse.isLowPriority || !!from.nurse.isLowPriority;   // 優先度「低」の人へは、もとが低の人のときだけ
+      const legsTotal = () => states.reduce((sum, s) => sum + (s.isOff ? 0 : legsOf(s)), 0);
+      const legsBefore = legsTotal();
+      let movesMade = 0;
+      for (let pass = 0; improve && pass < 6; pass++) {
+        let changed = false;
+        // (1) 1件を別の人へ移す
+        for (const id of movableIds) {
+          const A = stateOf(id);
+          if (!A) continue;
+          const v = A.items.find(it => it.visit.id === id).visit;
+          const dur = v.duration || 30;
+          const legsA = legsOf(A);
+          const item = takeOut(A, id);
+          const legsA2 = legsOf(A);
+          let bestMove = null;
+          states.forEach(B => {
+            if (B === A || B.isOff || !allowedLow(A, B)) return;
+            const fit = canPlace(B, v);
+            if (!fit) return;
+            const legsB = legsOf(B);
+            putIn(B, item);
+            const legsB2 = legsOf(B);
+            takeOut(B, id);
+            const delta = travelWeight * ((legsA2 + legsB2) - (legsA + legsB))
+              + (loadCost(A, A.total) + loadCost(B, B.total + dur)) - (loadCost(A, A.total + dur) + loadCost(B, B.total))
+              + historyBonus(A, v) - historyBonus(B, v)
+              + avoidCost(B, v) - avoidCost(A, v);
+            if (delta < -0.5 && (!bestMove || delta < bestMove.delta)) bestMove = { B, fit, delta, saved: (legsA + legsB) - (legsA2 + legsB2) };
+          });
+          if (bestMove) {
+            putIn(bestMove.B, item);
+            assignedTo.set(id, bestMove.B.nurse.id);
+            levelOf.set(id, bestMove.fit.level);
+            reasons[id] = (bestMove.saved > 0 ? `訪問と訪問の間の移動が短くなるよう、担当を入れ替えたため（約${Math.round(bestMove.saved)}分短縮）` : '担当者の負担がかたよらないよう、入れ替えたため')
+              + (FIT_LABELS[bestMove.fit.level] ? `。※ ${FIT_LABELS[bestMove.fit.level]}` : '');
+            movesMade++; changed = true;
+          } else {
+            putIn(A, item);
+          }
+        }
+        // (2) 2人の間で1件ずつ取り替える
+        const ids = [...movableIds];
+        for (let i = 0; i < ids.length; i++) {
+          for (let j = i + 1; j < ids.length; j++) {
+            const A = stateOf(ids[i]), B = stateOf(ids[j]);
+            if (!A || !B || A === B) continue;
+            const v1 = A.items.find(it => it.visit.id === ids[i]).visit, v2 = B.items.find(it => it.visit.id === ids[j]).visit;
+            if (!allowedLow(A, B) || !allowedLow(B, A)) continue;
+            const before = legsOf(A) + legsOf(B);
+            const loadBefore = loadCost(A, A.total) + loadCost(B, B.total);
+            const it1 = takeOut(A, ids[i]), it2 = takeOut(B, ids[j]);
+            const fit1 = canPlace(B, v1), fit2 = canPlace(A, v2);
+            let accepted = false;
+            if (fit1 && fit2) {
+              putIn(B, it1); putIn(A, it2);
+              const after = legsOf(A) + legsOf(B);
+              const delta = travelWeight * (after - before)
+                + (loadCost(A, A.total) + loadCost(B, B.total)) - loadBefore
+                + historyBonus(A, v1) + historyBonus(B, v2) - historyBonus(B, v1) - historyBonus(A, v2)
+                + avoidCost(B, v1) + avoidCost(A, v2) - avoidCost(A, v1) - avoidCost(B, v2);
+              if (delta < -0.5) {
+                accepted = true;
+                assignedTo.set(ids[i], B.nurse.id); assignedTo.set(ids[j], A.nurse.id);
+                levelOf.set(ids[i], fit1.level); levelOf.set(ids[j], fit2.level);
+                const saved = before - after;
+                const note = saved > 0 ? `訪問と訪問の間の移動が短くなるよう、担当を入れ替えたため（約${Math.round(saved)}分短縮）` : '担当者の負担がかたよらないよう、入れ替えたため';
+                reasons[ids[i]] = note + (FIT_LABELS[fit1.level] ? `。※ ${FIT_LABELS[fit1.level]}` : '');
+                reasons[ids[j]] = note + (FIT_LABELS[fit2.level] ? `。※ ${FIT_LABELS[fit2.level]}` : '');
+                movesMade++; changed = true;
+              } else {
+                takeOut(B, ids[i]); takeOut(A, ids[j]);
+              }
+            }
+            if (!accepted) { putIn(A, it1); putIn(B, it2); }
+          }
+        }
+        if (!changed) break;
+      }
+      const legsAfter = legsTotal();
+      // 段階は入れ替えで変わることがあるので、数え直す
+      overtimeCount = 0; noLunchCount = 0;
+      assignedTo.forEach((_, id) => { const lv = levelOf.get(id); if (lv === 5) overtimeCount++; if (lv === 2 || lv === 4) noLunchCount++; });
+
       return {
         visits: visits.map(v => assignedTo.has(v.id) ? { ...v, nurseId: assignedTo.get(v.id), autoAssigned: true } : v),
         assignedCount: assignedTo.size,
@@ -1000,7 +1122,10 @@
         reasons,
         historyHits,
         overtimeCount,
-        noLunchCount
+        noLunchCount,
+        legMinutes: Math.round(legsAfter),                        // 訪問と訪問の間の移動の合計（分）
+        legSavedMinutes: Math.max(0, Math.round(legsBefore - legsAfter)),   // 入れ替えで短くなった分
+        swapCount: movesMade
       };
     };
 
@@ -1657,6 +1782,7 @@
           amOffStart: f.get('amOffStart'),
           pmOffEnd: f.get('pmOffEnd'),
           historyWeight: f.get('historyWeight'),
+          travelWeight: f.get('travelWeight'),
           shortNames: settings.shortNames,
           lunch: { enabled: f.get('lunchEnabled') === 'on', from: f.get('lunchFrom'), to: f.get('lunchTo'), minutes: f.get('lunchMinutes') }
         });
@@ -2771,7 +2897,7 @@ const toggleNurseStatus = (nurseId, dateStr, currentOffType) => {
           try {
             // 前の日の結果を次の日の「過去の実績」として使うので、同じ週の中で担当者がそろいやすくなる
             let working = visits;
-            const total = { assigned: 0, failed: 0, history: 0, overtime: 0, noLunch: 0, days: 0 };
+            const total = { assigned: 0, failed: 0, history: 0, overtime: 0, noLunch: 0, days: 0, legs: 0, saved: 0 };
             const newReasons = {};
             targets.forEach(date => {
               const result = planAutoAssign(assignOptionsFor(date, working));
@@ -2782,6 +2908,8 @@ const toggleNurseStatus = (nurseId, dateStr, currentOffType) => {
               total.history += result.historyHits;
               total.overtime += result.overtimeCount;
               total.noLunch += result.noLunchCount;
+              total.legs += result.legMinutes;
+              total.saved += result.legSavedMinutes;
               if (result.assignedCount > 0 || result.failed.length > 0) total.days++;
             });
             
@@ -2798,6 +2926,7 @@ const toggleNurseStatus = (nurseId, dateStr, currentOffType) => {
               handleSetVisits(working); 
               const parts = [`${label}: ${total.assigned}件を割り当て`];
               if (total.history > 0) parts.push(`うち${total.history}件は過去の担当実績を反映`);
+              parts.push(`訪問と訪問の間の移動 合計${total.legs}分${total.saved > 0 ? `（入れ替えで${total.saved}分短縮）` : ''}`);
               if (total.noLunch > 0) parts.push(`${total.noLunch}件は昼休憩を確保できず`);
               if (total.overtime > 0) parts.push(`${total.overtime}件は時間外`);
               if (total.failed > 0) parts.push(`⚠ ${total.failed}件は入れる人がおらず未割り当てのまま${dates.length > 1 ? "（日付ボタンの赤い数字の日を確認してください）" : ""}`);
@@ -5238,6 +5367,21 @@ const toggleNurseStatus = (nurseId, dateStr, currentOffType) => {
                     <span>平均の時速<span className="block text-[11px] font-bold text-slate-400">住所の位置が分かる区間は、距離÷時速 の時間を足します</span></span>
                     <span className="flex items-center gap-1.5 shrink-0"><input required type="number" name="travelSpeedKmh" min="5" max="60" defaultValue={travelSpeedKmh} className="w-20 bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-sm font-bold text-center outline-none focus:ring-2 focus:ring-teal-500" />km</span>
                   </label>
+                </div>
+
+                <p className="text-xs font-black text-slate-500 mb-2 flex items-center gap-1.5"><Navigation size={14}/>訪問と訪問の間の移動</p>
+                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 mb-5 space-y-2">
+                  {[
+                    ['shortest', 'できるだけ短く（初期値）', '近くを回っている人を強く優先します。担当者の負担は多少かたよることがあります。'],
+                    ['short', '短くすることを重視', '移動の短さを重視しつつ、負担のかたよりも見ます。'],
+                    ['balanced', '負担の平準化と同じくらい', '移動の短さと負担の平準化を同じくらいに見ます（以前の動き）。']
+                  ].map(([value, title, note]) => (
+                    <label key={value} className="flex items-start gap-2 text-sm font-bold text-slate-700">
+                      <input type="radio" name="travelWeight" value={value} defaultChecked={settings.travelWeight === value} className="mt-1 w-4 h-4 text-teal-600 border-slate-300" />
+                      <span>{title}<span className="block text-[11px] font-bold text-slate-400 leading-relaxed">{note}</span></span>
+                    </label>
+                  ))}
+                  <p className="text-[11px] font-bold text-slate-400 leading-relaxed">事業所から最初の訪問、最後の訪問から事業所への移動は数えません。</p>
                 </div>
 
                 <p className="text-xs font-black text-slate-500 mb-2 flex items-center gap-1.5"><Coffee size={14}/>昼休憩</p>

@@ -560,4 +560,45 @@ assert.equal(H.normalizeDateStr('2026/4/5'),'2026-04-05');
   for (const w of ['12/10','来月から','2026/13/01','2026/02/30','未定']) { const r=S(w); assert.equal(r.date,null,w); assert.equal(r.invalid,true,w); }
   console.log('SD OK: 開始日（空欄＝実施中・書き方のゆれ・読めない書き方）');
 }
+// ---- 訪問と訪問の間の移動を短くする ----
+{
+  // 事業所からの移動・事業所への移動は数えない：予定のない人に入れても「増える移動」は0
+  const nurses=[nurse(1,'A',{startLocation:{x:0,y:0,lat:35.70,lng:139.70}}),nurse(2,'B',{startLocation:{x:0,y:0,lat:35.70,lng:139.70}})];
+  const far={x:0,y:0,lat:35.90,lng:139.95};
+  const near={x:0,y:0,lat:35.701,lng:139.701};
+  // Aは9:00に「遠い家」、10:00にも「遠い家のすぐ近く」の訪問 → 近くを回っているAへ（Bは空いていても）
+  const vs=[visit('遠い 様','09:00',30,{nurseId:1,location:far}), visit('遠い隣 様','10:00',30,{location:{...far,lat:35.9005}})];
+  let r=run(vs,nurses,{settings:{...NOLUNCH,travelWeight:'shortest'}});
+  assert.equal(r.visits[1].nurseId,1,'近くを回っている人が選ばれない');
+  assert(r.legMinutes <= 8, 'legMinutes='+r.legMinutes);
+  // 設定の読み込み
+  assert.equal(H.normalizeSettings({}).travelWeight,'shortest'); assert.equal(H.normalizeSettings({travelWeight:'balanced'}).travelWeight,'balanced'); assert.equal(H.normalizeSettings({travelWeight:'x'}).travelWeight,'shortest');
+
+  // ランダムな日で比べる：入れ替えありは、入れ替えなしより「訪問と訪問の間の移動」が長くならない
+  let seed=12345; const rnd=()=>((seed=(seed*1103515245+12345)%2147483648)/2147483648);
+  let sumNo=0, sumYes=0, sumBalanced=0, better=0;
+  for (let k=0;k<25;k++) {
+    const ns=[1,2,3,4].map(i=>nurse(i,'N'+i,{isFemale:i%2===0,startLocation:{x:0,y:0,lat:35.70,lng:139.70}}));
+    const day=[];
+    for (let i=0;i<18;i++) {
+      const slot=Math.floor(rnd()*14); const h=9+Math.floor(slot/2), m=slot%2?30:0;
+      day.push(visit('R'+k+'_'+i+' 様',`${String(h).padStart(2,'0')}:${m?'30':'00'}`, rnd()<0.3?60:30, {location:{x:0,y:0,lat:35.6+rnd()*0.2,lng:139.6+rnd()*0.2}, requiresFemaleNurse:rnd()<0.15}));
+    }
+    const opt=(w,improve)=>H.planAutoAssign({...ctx(day,ns,{settings:{...NOLUNCH,travelWeight:w}}),improve});
+    const a=opt('shortest',false), b=opt('shortest',true), c=opt('balanced',false);
+    assert.equal(b.assignedCount,a.assignedCount,'入れ替えで割り当て件数が変わった');
+    assert(b.legMinutes<=a.legMinutes+0.5, `入れ替えで長くなった ${a.legMinutes}→${b.legMinutes}`);
+    if (b.legMinutes<a.legMinutes) better++;
+    sumNo+=a.legMinutes; sumYes+=b.legMinutes; sumBalanced+=c.legMinutes;
+    // 入れ替えたあとも、時間の重なり・女性限定は守られている
+    for (const n of ns) {
+      const mine=b.visits.filter(v=>v.nurseId===n.id).sort((x,y)=>x.startTime.localeCompare(y.startTime));
+      for (let i=1;i<mine.length;i++) assert(H.parseTime(mine[i-1].startTime)+mine[i-1].duration<=H.parseTime(mine[i].startTime),'重複');
+      assert(mine.every(v=>!v.requiresFemaleNurse||n.isFemale),'女性限定が守られていない');
+    }
+  }
+  assert(sumYes<sumNo,'入れ替えで短くならない'); assert(sumNo<=sumBalanced,'重みを上げても短くならない');
+  assert(better>=5, 'better='+better);
+  console.log(`MV OK: 訪問と訪問の間の移動（事業所との往復は数えない・近くを回る人を優先・入れ替えで短縮） 25日分の合計: 以前の重み ${sumBalanced}分 → 重みを上げる ${sumNo}分 → 入れ替え ${sumYes}分（${better}日で短縮）`);
+}
 console.log('ALL PASS');
