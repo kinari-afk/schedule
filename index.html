@@ -466,6 +466,39 @@
       return { date };
     };
 
+    // --- 利用者スプレッドシートの列 ---
+    // 1行目の見出しを見て、どの列に何があるかを探す（列の並びを変えても読めるように）。
+    // 見出しから判断できないときは、以前からの並び（氏名, 曜日, 開始時間, …, 頻度, 開始日）として読む。
+    const USER_COLUMN_DEFAULTS = { name: 0, day: 1, time: 2, duration: 3, limit: 4, pref1: 5, pref2: 6, exclude: 7, address: 8, status: 9, lat: 10, lng: 11, frequency: 12, startOn: 13, endOn: -1 };
+    const detectUserColumns = (header) => {
+      const found = {};
+      (header || []).forEach((raw, i) => {
+        const h = String(raw ?? '').replace(/[\s　]/g, '');
+        if (!h || h.length > 60) return;   // 長い文章は見出しではないとみなす
+        const set = (k) => { if (found[k] === undefined) found[k] = i; };
+        if (h.includes('氏名') || h === '名前' || h.includes('利用者名')) set('name');
+        else if (h.includes('曜日')) set('day');
+        else if (h.includes('所要')) set('duration');
+        else if (h.includes('開始日')) set('startOn');
+        else if (h.includes('終了日') || h === '終了') set('endOn');
+        else if (h.includes('開始時間') || h.includes('開始時刻') || h === '開始') set('time');
+        else if (h.includes('限定')) set('limit');
+        else if (h.includes('優先') && /2|２/.test(h)) set('pref2');
+        else if (h.includes('優先')) set('pref1');
+        else if (h.includes('除外')) set('exclude');
+        else if (h.includes('休止') || h === '状態') set('status');
+        else if (h.includes('頻度')) set('frequency');
+        else if (h.includes('緯度')) set('lat');
+        else if (h.includes('経度')) set('lng');
+        else if (h.includes('住所')) set('address');
+      });
+      if (Object.keys(found).length >= 4 && found.day !== undefined && found.time !== undefined) {
+        const cols = Object.fromEntries(Object.keys(USER_COLUMN_DEFAULTS).map(k => [k, -1]));
+        return { cols: { ...cols, name: 0, ...found }, byHeader: true };
+      }
+      return { cols: { ...USER_COLUMN_DEFAULTS }, byHeader: false };
+    };
+
     // その日付が、頻度の条件に当てはまるか
     const visitOccursOn = (freq, dateStr) => {
       if (!freq || freq.type === 'weekly' || freq.type === 'unknown') return true;
@@ -3312,40 +3345,43 @@ const toggleNurseStatus = (nurseId, dateStr, currentOffType) => {
           const rows = parseCsv(txt);
           const dayMap = { '日': 0, '月': 1, '火': 2, '水': 3, '木': 4, '金': 5, '土': 6 };
           const result = [];
-          let readRows = 0, skippedByFrequency = 0, skippedByStart = 0;
+          let readRows = 0, skippedByFrequency = 0, skippedByStart = 0, skippedByEnd = 0;
           const frequencyWarnings = new Set();   // 頻度の書き方に問題がある利用者
-          const startWarnings = new Set();       // 開始日の書き方に問題がある利用者
+          const startWarnings = new Set();       // 開始日・終了日の書き方に問題がある利用者
+          // 1行目の見出しから、どの列に何があるかを探す（列の並びを変えても読める）
+          const { cols } = detectUserColumns(rows[0]);
           
           for (let i = 1; i < rows.length; i++) {
             const p = rows[i];
-            if (p[0]?.trim()) readRows++;
-            if (p[9] && p[9].includes('休止')) continue; 
-            if (p[0]?.trim()) {
-              const nameStr = p[0].trim();
-              const dateOrDay = p[1]?.trim() || '';
-              let st = p[2]?.trim() || '09:00'; if (st.length === 4) st = '0' + st;
-              const dur = parseInt(p[3]) || 30;
-              const requiresFemale = p[4] ? p[4].includes('女性') : false;
+            const cell = (key) => (cols[key] >= 0 ? String(p[cols[key]] ?? '').trim() : '');
+            if (cell('name')) readRows++;
+            if (cell('status').includes('休止')) continue; 
+            if (cell('name')) {
+              const nameStr = cell('name');
+              const dateOrDay = cell('day');
+              let st = cell('time') || '09:00'; if (st.length === 4) st = '0' + st;
+              const dur = parseInt(cell('duration')) || 30;
+              const requiresFemale = cell('limit').includes('女性');
               
-              const prefNurse1 = p[5]?.trim() || null;
-              const prefNurse2 = p[6]?.trim() || null;
-              const preferredNames = [prefNurse1, prefNurse2].filter(Boolean);
+              const preferredNames = [cell('pref1'), cell('pref2')].filter(Boolean);
               
-              const excludedNursesStr = p[7]?.trim() || '';
+              const excludedNursesStr = cell('exclude');
               const excludedNurseNames = excludedNursesStr ? excludedNursesStr.split(/[・,、]/).map(n => n.trim()).filter(Boolean) : [];
 
-              const address = p[8]?.trim() || '';
-              // 任意の列：緯度(11列目)・経度(12列目)。入っていれば実際の距離で移動時間を計算する
-              const lat = parseFloat(p[10]), lng = parseFloat(p[11]);
+              const address = cell('address');
+              // 任意の列：緯度・経度。入っていれば実際の距離で移動時間を計算する
+              const lat = parseFloat(cell('lat')), lng = parseFloat(cell('lng'));
               const latLng = isValidLatLng(lat, lng) ? { lat, lng } : {};
 
-              // 任意の列：頻度(13列目)。隔週や「第1・3」のとき、対象でない週の予定は作らない
-              const frequency = parseFrequency(p[12]);
+              // 任意の列：頻度。隔週や「第1・3」のとき、対象でない週の予定は作らない
+              const frequency = parseFrequency(cell('frequency'));
               if (frequency.type === 'unknown') frequencyWarnings.add(`${nameStr}（「${frequency.label}」は読み取れないため毎週として扱いました）`);
               if (frequency.type === 'biweekly' && !frequency.base) frequencyWarnings.add(`${nameStr}（隔週の基準日が無いため毎週として扱いました）`);
-              // 任意の列：開始日(14列目)。空欄は実施中。日付があれば、その日より前の予定は作らない
-              const startOn = parseStartDate(p[13]);
-              if (startOn.invalid) startWarnings.add(`${nameStr}（「${startOn.raw}」は日付として読み取れないため、実施中として扱いました）`);
+              // 任意の列：開始日・終了日。空欄は実施中。開始日より前・終了日より後の予定は作らない
+              const startOn = parseStartDate(cell('startOn'));
+              if (startOn.invalid) startWarnings.add(`${nameStr}（開始日「${startOn.raw}」は日付として読み取れないため、実施中として扱いました）`);
+              const endOn = parseStartDate(cell('endOn'));
+              if (endOn.invalid) startWarnings.add(`${nameStr}（終了日「${endOn.raw}」は日付として読み取れないため、終了日なしとして扱いました）`);
 
               let visitDate = '';
               if (dateOrDay.includes('/') || dateOrDay.includes('-')) {
@@ -3359,6 +3395,7 @@ const toggleNurseStatus = (nurseId, dateStr, currentOffType) => {
                 if (!visitOccursOn(frequency, visitDate)) { skippedByFrequency++; continue; }
               }
               if (startOn.date && visitDate < startOn.date) { skippedByStart++; continue; }   // 開始日より前は作らない
+              if (endOn.date && visitDate > endOn.date) { skippedByEnd++; continue; }         // 終了日より後は作らない（終了日の当日は作る）
 
               result.push({ 
                 id: Date.now() + i, 
@@ -3377,7 +3414,8 @@ const toggleNurseStatus = (nurseId, dateStr, currentOffType) => {
                 isExcludedFromAutoAssign: false,
                 isAccompany: false,
                 ...(frequency.label ? { frequency: frequency.label } : {}),
-                ...(startOn.date ? { startOn: startOn.date } : {})
+                ...(startOn.date ? { startOn: startOn.date } : {}),
+                ...(endOn.date ? { endOn: endOn.date } : {})
               });
             }
           }
@@ -3399,9 +3437,10 @@ const toggleNurseStatus = (nurseId, dateStr, currentOffType) => {
           let msg = `同期完了: ${parts.join(" / ")}`;
           if (skippedByFrequency > 0) msg += ` / 隔週・第n週の指定により今週は対象外 ${skippedByFrequency}件`;
           if (skippedByStart > 0) msg += ` / 開始日より前のため対象外 ${skippedByStart}件`;
+          if (skippedByEnd > 0) msg += ` / 終了日を過ぎたため対象外 ${skippedByEnd}件`;
           if (merged.deletedAssigned > 0) msg += `。担当者が決まっていた予定が${merged.deletedAssigned}件削除されました（「元に戻す」で復元できます）`;
           if (frequencyWarnings.size > 0) msg += `。⚠ 頻度の欄をご確認ください：${[...frequencyWarnings].slice(0, 3).join('、')}${frequencyWarnings.size > 3 ? ` ほか${frequencyWarnings.size - 3}件` : ''}`;
-          if (startWarnings.size > 0) msg += `。⚠ 開始日の欄をご確認ください：${[...startWarnings].slice(0, 3).join('、')}${startWarnings.size > 3 ? ` ほか${startWarnings.size - 3}件` : ''}`;
+          if (startWarnings.size > 0) msg += `。⚠ 開始日・終了日の欄をご確認ください：${[...startWarnings].slice(0, 3).join('、')}${startWarnings.size > 3 ? ` ほか${startWarnings.size - 3}件` : ''}`;
           setToastMessage(msg); 
           setShowToast(true);
         } catch (e) { console.error(e); setToastMessage(`同期に失敗しました：${e?.message || "通信エラー"}。予定は変更していません。`); setShowToast(true); } 
@@ -4620,9 +4659,10 @@ const toggleNurseStatus = (nurseId, dateStr, currentOffType) => {
                               <input type={isAdminUser ? "text" : "password"} value={isAdminUser ? sheetUrl : (sheetUrl ? "********" : "")} onChange={handleSheetUrlChange} readOnly={!isAdminUser} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:ring-2 focus:ring-blue-500/20 transition-all disabled:bg-slate-100 disabled:text-slate-400" placeholder="CSVのURLを入力"/>
                               <div className="mt-4 pt-4 border-t border-slate-100">
                                 <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">CSVフォーマット</p>
-                                <p className="text-[11px] text-slate-500 font-bold leading-relaxed">氏名, 曜日/日付, 開始時間, 所要時間, <br/>限定(女性等), 優先担当者1, 優先担当者2, 除外スタッフ, 住所, 状態(休止等), <br/>緯度(任意), 経度(任意), 頻度(任意), 開始日(任意)</p>
+                                <p className="text-[11px] text-slate-500 font-bold leading-relaxed">氏名, 曜日/日付, 開始時間, 所要時間, <br/>限定(女性等), 優先担当者1, 優先担当者2, 除外スタッフ, 休止の有無, <br/>頻度(任意), 開始日(任意), 終了日(任意), 住所, 緯度(任意), 経度(任意)</p>
+                                <p className="text-[11px] text-slate-400 font-bold leading-relaxed mt-2">1行目の見出しで列を探すので、列の並びは自由です（見出しの名前は変えないでください）。</p>
                                 <p className="text-[11px] text-slate-400 font-bold leading-relaxed mt-2">頻度の書き方：空欄＝毎週 ／「隔週 2026/11/10」＝2週間に1回（日付は訪問がある週の1日） ／「第1・3」＝その月の第1・第3回目の曜日だけ</p>
-                                <p className="text-[11px] text-slate-400 font-bold leading-relaxed mt-1">開始日の書き方：空欄＝実施中 ／「2026/12/10」＝その日以降の予定だけを作る</p>
+                                <p className="text-[11px] text-slate-400 font-bold leading-relaxed mt-1">開始日・終了日の書き方：空欄＝実施中 ／ 開始日「2026/12/10」＝その日以降だけ ／ 終了日「2026/12/25」＝その日までだけ</p>
                               </div>
                             </div>
                           )}
@@ -4671,6 +4711,7 @@ const toggleNurseStatus = (nurseId, dateStr, currentOffType) => {
                                       {v.isManual && <span className="text-[10px] text-orange-600 bg-orange-50 px-2 py-0.5 rounded-md border border-orange-200 whitespace-nowrap font-black">臨時</span>}
                                       {v.frequency && <span className="text-[10px] text-sky-700 bg-sky-50 px-2 py-0.5 rounded-md border border-sky-200 whitespace-nowrap font-black">{v.frequency}</span>}
                                       {v.startOn && v.date && (new Date(v.date) - new Date(v.startOn)) / 86400000 < 28 && <span className="text-[10px] text-violet-700 bg-violet-50 px-2 py-0.5 rounded-md border border-violet-200 whitespace-nowrap font-black" title="スプレッドシートの開始日。開始から4週間は印を出します">新規 {v.startOn.slice(5).replace('-', '/')}〜</span>}
+                                      {v.endOn && v.date && (new Date(v.endOn) - new Date(v.date)) / 86400000 < 28 && <span className="text-[10px] text-rose-700 bg-rose-50 px-2 py-0.5 rounded-md border border-rose-200 whitespace-nowrap font-black" title="スプレッドシートの終了日。終了の4週間前から印を出します">〜{v.endOn.slice(5).replace('-', '/')}で終了</span>}
                                       {householdIdsToday.has(v.id) && <span className="text-[10px] text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200 whitespace-nowrap font-black" title="同じ住所の方と続けて訪問します。自動編成で同じ担当者になり、間の移動は0分です">同一世帯</span>}
                                       {v.isAccompany && <span className="text-[10px] text-fuchsia-600 bg-fuchsia-50 px-2 py-0.5 rounded-md border border-fuchsia-100 whitespace-nowrap"><UserPlus size={10} className="inline mr-0.5"/>同行</span>}
                                       {v.requiresFemaleNurse && <span className="text-[10px] text-pink-600 bg-pink-50 px-2 py-0.5 rounded-md border border-pink-100 whitespace-nowrap">女性限定</span>}

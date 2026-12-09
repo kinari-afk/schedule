@@ -7,7 +7,7 @@ import assert from 'assert';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const src = fs.readFileSync(path.resolve(here, '..', 'index.html'), 'utf8');
 const body = src.split('/*__PURE_HELPERS_START__*/')[1].split('/*__PURE_HELPERS_END__*/')[0];
-const H = new Function(body + '; return { planAutoAssign, buildAssignHistory, mergeSheetVisits, mergeNurseSheet, normalizeDateStr, isVisitUnassigned, makePointOf, travelMinutes, areaKeyOf, haversineKm, normalizeAddress, parseCsv, looksLikeHtml, assignProblem, findOverlap, parseTime, formatTime, syncAccompanyVisits, findAccompanyParent, explainVisit, summarizeRejections, workWindow, hasLunchGap, normalizeSettings, DEFAULT_SETTINGS, computeWorkload, formatHM, needsAssignment, setVisitCancelled, countAssignments, applyCountsToStats, buildStatsTable, countsAsRecord, isPendingVisit, buildTransferText, defaultShortName, formatShortTime, toSheetCell, altPlanTargets, parseFrequency, visitOccursOn, buildHouseholdGroups, sameHousehold, parseStartDate };')();
+const H = new Function(body + '; return { planAutoAssign, buildAssignHistory, mergeSheetVisits, mergeNurseSheet, normalizeDateStr, isVisitUnassigned, makePointOf, travelMinutes, areaKeyOf, haversineKm, normalizeAddress, parseCsv, looksLikeHtml, assignProblem, findOverlap, parseTime, formatTime, syncAccompanyVisits, findAccompanyParent, explainVisit, summarizeRejections, workWindow, hasLunchGap, normalizeSettings, DEFAULT_SETTINGS, computeWorkload, formatHM, needsAssignment, setVisitCancelled, countAssignments, applyCountsToStats, buildStatsTable, countsAsRecord, isPendingVisit, buildTransferText, defaultShortName, formatShortTime, toSheetCell, altPlanTargets, parseFrequency, visitOccursOn, buildHouseholdGroups, sameHousehold, parseStartDate, detectUserColumns };')();
 
 const D='2026-11-11'; // 水
 const nurse=(id,name,o={})=>({id,name,startTime:'08:30',endTime:'17:30',startLocation:{x:50,y:50},isFemale:true,...o});
@@ -600,5 +600,27 @@ assert.equal(H.normalizeDateStr('2026/4/5'),'2026-04-05');
   assert(sumYes<sumNo,'入れ替えで短くならない'); assert(sumNo<=sumBalanced,'重みを上げても短くならない');
   assert(better>=5, 'better='+better);
   console.log(`MV OK: 訪問と訪問の間の移動（事業所との往復は数えない・近くを回る人を優先・入れ替えで短縮） 25日分の合計: 以前の重み ${sumBalanced}分 → 重みを上げる ${sumNo}分 → 入れ替え ${sumYes}分（${better}日で短縮）`);
+}
+// ---- 利用者スプレッドシートの列（見出しで探す） ----
+{
+  const D_=H.detectUserColumns;
+  // 今の並び
+  const oldH=['氏名','曜日','開始時間','所要時間','限定','優先担当者1','優先担当者2','除外スタッフ','住所','休止の有無','緯度（任意）','経度（任意）','頻度（空欄=毎週／隔週 2026/11/17／第1・3／第2）','開始日（空欄=実施中／2026/12/10）'];
+  let r=D_(oldH); assert.equal(r.byHeader,true);
+  assert.deepEqual(r.cols,{name:0,day:1,time:2,duration:3,limit:4,pref1:5,pref2:6,exclude:7,address:8,status:9,lat:10,lng:11,frequency:12,startOn:13,endOn:-1});
+  // 新しい並び
+  const newH=['氏名','曜日','開始時間','所要時間','限定','優先担当者1','優先担当者2','除外スタッフ','休止の有無','頻度（空欄=毎週／隔週 2026/11/17／第1・3／第2）','開始日（空欄=実施中／2026/12/10）','終了日（空欄=継続／2026/12/25）','住所','緯度（任意）','経度（任意）'];
+  r=D_(newH); assert.equal(r.byHeader,true);
+  assert.deepEqual(r.cols,{name:0,day:1,time:2,duration:3,limit:4,pref1:5,pref2:6,exclude:7,status:8,frequency:9,startOn:10,endOn:11,address:12,lat:13,lng:14});
+  // 以前のテスト用の短い見出し
+  r=D_(['氏名','曜日','開始','所要','限定','優先1','優先2','除外','住所','状態','緯度','経度','頻度','開始日']);
+  assert.deepEqual([r.cols.time,r.cols.status,r.cols.pref1,r.cols.pref2,r.cols.startOn],[2,9,5,6,13]);
+  // 氏名の見出しが長い文章になっていても（以前あった状態）、氏名は1列目として読む
+  r=D_(['過去の訪問の履歴をバックアップとして保存するのはいいのですが、このバックアップしたデータっていうのは、この訪問','曜日','開始時間','所要時間','限定','優先担当者1','優先担当者2','除外スタッフ','住所','休止の有無']);
+  assert.equal(r.byHeader,true); assert.equal(r.cols.name,0); assert.equal(r.cols.address,8);
+  // 見出しが読めないとき（1行目がデータなど）は、以前からの並びで読む
+  r=D_(['山田 太郎','火','9:00','30']); assert.equal(r.byHeader,false); assert.equal(r.cols.address,8); assert.equal(r.cols.endOn,-1);
+  assert.equal(D_(undefined).byHeader,false);
+  console.log('COL OK: 見出しで列を探す（今の並び・新しい並び・長い文章の見出し・見出しなし）');
 }
 console.log('ALL PASS');
