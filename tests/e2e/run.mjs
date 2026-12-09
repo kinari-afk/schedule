@@ -977,6 +977,42 @@ const errs=[];
   errs.push(...r.errors); await r.browser.close();
 }
 
+// ===== R. 新しい列の並び＋終了日 =====
+{
+  const { seed } = mk();
+  seed.visits = '[]';
+  // 新しい並び：…除外, 休止, 頻度, 開始日, 終了日, 住所, 緯度, 経度
+  const head = '氏名,曜日,開始時間,所要時間,限定,優先担当者1,優先担当者2,除外スタッフ,休止の有無,頻度（空欄=毎週／隔週 2026/11/17／第1・3／第2）,開始日（空欄=実施中／2026/12/10）,終了日（空欄=継続／2026/12/25）,住所,緯度（任意）,経度（任意）';
+  const userCsvBody = [head,
+    '継続 太郎,火,9:00,30,女性,上田,,井上・加藤,,,,,東京都架空区1-1,35.71,139.71',
+    '水曜終了 太郎,水,10:00,30,,,,,,,,2026/11/11,東京都架空区2-2,35.72,139.72',   // 終了日当日 → 作る
+    '火曜終了 太郎,火,11:00,30,,,,,,,,2026/11/9,東京都架空区3-3,35.73,139.73',    // 11/10 は終了後 → 作らない
+    '休止中 太郎,火,13:30,30,,,,,休止,,,,東京都架空区4-4,,',
+    '隔週 太郎,木,14:00,30,,,,,,隔週 2026/11/12,2026/11/1,2026/12/31,東京都架空区5-5,,',
+    '書き損じ 太郎,金,15:00,30,,,,,,,,来月末,東京都架空区6-6,,',                  // 読めない → 終了日なし＋注意
+  ].join('\n');
+  const r = await launch({ viewport:{width:1440,height:900}, seed, admin:true, authCfg:AUTH, login:LOGIN, csv:{ 'users.csv': ()=>userCsvBody } });
+  const { page } = r;
+  await side(page,'利用者管理'); await page.waitForTimeout(300);
+  await page.locator('button', { hasText:'同期を実行' }).click(); await page.waitForSelector('text=同期完了'); await page.waitForTimeout(300);
+  const msg = await page.locator('text=同期完了').innerText();
+  const vs = parse((await r.store()).visits).filter(v=>v.date>='2026-11-09' && v.date<='2026-11-15');
+  assert.deepEqual(vs.map(v=>v.userName.replace(' 太郎 様','')).sort(), ['継続','水曜終了','隔週','書き損じ'].sort());
+  assert(msg.includes('終了日を過ぎたため対象外 1件'), msg);
+  assert(msg.includes('書き損じ 太郎') && msg.includes('終了日「来月末」'), msg);
+  // 列が入れ替わっても、住所・緯度経度・限定・優先・除外を正しく読めている
+  const k = vs.find(v=>v.userName.startsWith('継続'));
+  assert.equal(k.address,'東京都架空区1-1'); assert.equal(k.location.lat,35.71); assert.equal(k.location.lng,139.71);
+  assert.equal(k.requiresFemaleNurse,true); assert.deepEqual(k.preferredNurseNames,['上田']); assert.deepEqual(k.excludedNurseNames,['井上','加藤']);
+  assert.equal(vs.find(v=>v.userName.startsWith('隔週')).frequency,'隔週');
+  // 終了間近の印
+  await page.locator('button:visible', { hasText:'11/11(水)' }).click(); await page.waitForTimeout(300);
+  assert(await page.locator('tbody tr', { hasText:'水曜終了' }).locator('span', { hasText:'〜11/11で終了' }).count() > 0, '終了の印が出ない');
+  await page.screenshot({ path: shot('end-date.png') });
+  console.log('R OK: 新しい列の並び（見出しで列を探す）と終了日（当日は作る・過ぎたら作らない・読めない書き方は注意・終了の印）');
+  errs.push(...r.errors); await r.browser.close();
+}
+
 const real = errs.filter(e=>!e.includes('cdn.tailwindcss.com should not be used')&&!e.includes('in-browser Babel')&&!e.includes('形式が違います')&&!e.includes('CSVではなくWebページ'));
 if (real.length) { console.error('画面でエラーが発生:', real); process.exit(1); }
 console.log('ALL PASS');
